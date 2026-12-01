@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ruta de reparto</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ink:#14171f;--bg:#f2f3f6;--sig:#ffd400;--pri:#1d4ed8;--ok:#15803d;--bad:#b91c1c;--way:#d97706;--mut:#55607a;--ln:#d5d9e2}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink);background:var(--bg);padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+header{background:var(--ink);color:#fff;padding:calc(10px + env(safe-area-inset-top)) 14px 10px;border-bottom:4px solid var(--sig)}
+h1{font-size:19px;margin:0;font-weight:800}
+#map{height:42vh;min-height:250px;z-index:0}
+.bar{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:10px}
+button,.btn{font:inherit;font-weight:800;border:0;border-radius:12px;padding:12px 6px;min-height:52px;background:var(--ink);color:#fff;text-align:center;text-decoration:none;display:flex;align-items:center;justify-content:center;cursor:pointer}
+button.g{background:#e3e6ee;color:var(--ink)}button.ok{background:var(--ok)}button.bad{background:var(--bad)}.btn{background:var(--pri)}
+.bar button:nth-child(3){background:var(--sig);color:var(--ink)}
+#sum{padding:2px 14px 8px;font-size:15px;color:var(--mut)}#sum b{color:var(--ink)}
+.pad{padding:0 10px 8px}
+input,select{font:inherit;width:100%;padding:13px;border:2px solid var(--ln);border-radius:12px;background:#fff;color:var(--ink)}
+ul{list-style:none;margin:0;padding:0 10px;display:grid;gap:8px}
+li{display:flex;gap:10px;align-items:center;background:#fff;border:2px solid var(--ln);border-radius:14px;padding:10px}
+li.nx{border-color:var(--ink);box-shadow:0 0 0 3px var(--sig)}li.done{opacity:.6}
+.num{flex:none;width:38px;height:38px;border-radius:50%;background:var(--pri);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center}
+.num.ok{background:var(--ok)}
+.info{flex:1;min-width:0}.info small{display:block;color:var(--mut);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mv{display:flex;flex-direction:column;gap:4px}.mv button{min-height:34px;padding:2px 10px;border-radius:8px}
+.empty{color:var(--mut);padding:10px 4px}
+.pin{width:34px;height:34px;border-radius:50%;background:var(--pri);color:#fff;font-weight:800;display:flex;align-items:center;justify-content:center;border:3px solid #fff;box-shadow:0 2px 6px #0007}
+.pin.ok{background:var(--ok)}.pin.bad{background:var(--bad)}.pin.way{background:var(--way)}.pin.st{background:var(--ink)}
+.pin.nx{transform:scale(1.35);border-color:var(--sig);box-shadow:0 0 0 4px #ffd40099,0 2px 6px #0007}
+#modal{position:fixed;inset:0;background:#0009;z-index:1000;display:flex;align-items:flex-end}#modal[hidden]{display:none}
+.sheet{background:#fff;width:100%;max-height:88vh;overflow:auto;border-radius:18px 18px 0 0;padding:16px 14px calc(16px + env(safe-area-inset-bottom));display:grid;gap:10px}
+.sheet h2{margin:0;font-size:20px}.sheet p{margin:0}.sheet label{display:grid;gap:4px;font-weight:700}
+.row{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:8px}
+.th{width:100%;max-height:170px;object-fit:contain;background:#e3e6ee;border-radius:10px}
+#toast{position:fixed;left:12px;right:12px;bottom:calc(14px + env(safe-area-inset-bottom));background:var(--ink);color:#fff;padding:13px 14px;border-radius:12px;z-index:2000;display:none;border-left:6px solid var(--sig)}
+:focus-visible{outline:3px solid var(--sig);outline-offset:2px}
+</style></head>
+<body>
+<header><h1>Ruta de reparto</h1></header>
+<div id="map"></div>
+<div class="bar">
+ <button onclick="$('#file').click()">📷 Fotos</button>
+ <button onclick="edit()">✍️ Manual</button>
+ <button onclick="optimizar()">🧭 Ruta</button>
+ <button class="g" onclick="menu()">⋯ Más</button>
+</div>
+<input id="file" type="file" accept="image/*" multiple hidden>
+<div id="sum"></div>
+<div class="pad"><input id="q" type="search" placeholder="Buscar por nombre, dirección o guía" oninput="render()"></div>
+<ul id="list"></ul>
+<div id="modal" hidden><div class="sheet" id="sheet"></div></div>
+<div id="toast" role="status"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script>
+const $=s=>document.querySelector(s);
+const ST=['Pendiente','En camino','Entregado','Con incidencia'];
+let P=[],S=null,route=null,pick=null,gb=0;
+try{P=JSON.parse(localStorage.getItem('rr')||'[]');S=JSON.parse(localStorage.getItem('rs')||'null')}catch(e){}
+// Guarda paquetes y punto de inicio en el navegador (persisten al recargar)
+const save=()=>{try{localStorage.setItem('rr',JSON.stringify(P));localStorage.setItem('rs',JSON.stringify(S))}catch(e){toast('Almacenamiento lleno: exporta y borra los entregados',5000)}};
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const toast=(m,t=2800)=>{const e=$('#toast');e.textContent=m;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',t)};
+const act=()=>P.filter(p=>p.status!='Entregado'&&p.lat!=null); // paradas activas, en orden de entrega
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const J=async u=>{const c=new AbortController();const t=setTimeout(()=>c.abort(),15000);try{const r=await fetch(u,{signal:c.signal});if(!r.ok)throw 0;return await r.json()}finally{clearTimeout(t)}};
+const hav=(a,b)=>{const r=Math.PI/180,x=(b.lat-a.lat)*r,y=(b.lng-a.lng)*r,h=Math.sin(x/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(y/2)**2;return 12742000*Math.asin(Math.sqrt(h))};
+
+/* ---------- Mapa ---------- */
+const map=L.map('map').setView([19.4326,-99.1332],12);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+const layer=L.layerGroup().addTo(map);let line=null;
+map.on('click',e=>{if(!pick)return;const p=P.find(x=>x.id==pick);pick=null;p.lat=e.latlng.lat;p.lng=e.latlng.lng;p.fail=0;save();toast('Pin colocado ✔');trazar()});
+const fit=()=>{const a=[...(S?[[S.lat,S.lng]]:[]),...act().map(p=>[p.lat,p.lng])];if(a.length)map.fitBounds(a,{padding:[30,30]})};
+const icon=h=>L.divIcon({className:'',html:h,iconSize:[34,34],iconAnchor:[17,17]});
+
+function draw(){
+ layer.clearLayers();if(line){map.removeLayer(line);line=null}
+ const a=act(),nx=a[0];
+ if(S)L.marker([S.lat,S.lng],{icon:icon('<div class="pin st">🏁</div>')}).addTo(layer);
+ P.forEach(p=>{if(p.lat==null)return;const d=p.status=='Entregado',i=a.indexOf(p);
+  const c=d?'ok':p.status=='Con incidencia'?'bad':p.status=='En camino'?'way':'';
+  L.marker([p.lat,p.lng],{icon:icon(`<div class="pin ${c} ${p===nx?'nx':''}">${d?'✓':i+1}</div>`)}).on('click',()=>show(p.id)).addTo(layer)});
+ if(route)line=L.polyline(route.pts,{color:'#1d4ed8',weight:5,opacity:.8,dashArray:route.est?'8 8':null}).addTo(map);
+ render();
+}
+
+/* ---------- Lista ---------- */
+function render(){
+ const q=$('#q').value.toLowerCase(),a=act(),n=P.filter(p=>p.status=='Entregado').length;
+ $('#sum').innerHTML=`<b>${n}</b> de <b>${P.length}</b> entregados`+(route?` · <b>${route.km.toFixed(1)} km</b> · <b>${Math.round(route.min)} min</b>${route.est?' (aprox.)':''}`:'');
+ $('#list').innerHTML=P.filter(p=>!q||(p.name+p.addr+p.guide).toLowerCase().includes(q)).map(p=>{
+  const i=a.indexOf(p),d=p.status=='Entregado';
+  return `<li class="${p===a[0]?'nx':''} ${d?'done':''}" onclick="show('${p.id}')"><span class="num ${d?'ok':''}">${d?'✓':i>=0?i+1:'?'}</span>
+  <div class="info"><b>${esc(p.name||'Sin nombre')}</b><small>${esc(p.addr)}</small><small>${p.lat==null?'📍 Sin ubicación · ':''}${p.status}${p.guide?' · '+esc(p.guide):''}</small></div>
+  ${i>=0?`<span class="mv"><button class="g" aria-label="Subir" onclick="event.stopPropagation();mover('${p.id}',-1)">▲</button><button class="g" aria-label="Bajar" onclick="event.stopPropagation();mover('${p.id}',1)">▼</button></span>`:''}</li>`}).join('')
+  ||'<p class="empty">Aún no hay paquetes. Toma una foto, agrégalo a mano o carga los ejemplos en “Más”.</p>';
+}
+function mover(id,d){const a=act(),p=P.find(x=>x.id==id),o=a[a.indexOf(p)+d];if(!o)return;const x=P.indexOf(p),y=P.indexOf(o);[P[x],P[y]]=[P[y],P[x]];save();trazar()}
+
+/* ---------- Hojas (detalle, formulario, menú) ---------- */
+const sheet=h=>{$('#sheet').innerHTML=h;$('#modal').hidden=false};
+const cerrar=()=>{$('#modal').hidden=true};
+$('#modal').onclick=e=>{if(e.target.id=='modal')cerrar()};
+
+function show(id){
+ const p=P.find(x=>x.id==id);if(!p)return;if(p.lat!=null)map.flyTo([p.lat,p.lng],16);
+ sheet(`${p.thumb?`<img class="th" alt="Etiqueta" src="${p.thumb}">`:''}
+ <h2>${esc(p.name||'Sin nombre')}</h2><p>📍 ${esc(p.addr)}</p>
+ ${p.guide?`<p>📦 Guía: ${esc(p.guide)}</p>`:''}${p.phone?`<p>📞 <a href="tel:${esc(p.phone)}">${esc(p.phone)}</a></p>`:''}${p.notes?`<p>📝 ${esc(p.notes)}</p>`:''}
+ <label>Estado<select onchange="setSt('${id}',this.value)">${ST.map(s=>`<option ${s==p.status?'selected':''}>${s}</option>`).join('')}</select></label>
+ ${p.lat!=null?`<div class="row"><a class="btn" target="_blank" rel="noopener" onclick="setSt('${id}','En camino',1)" href="https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}&travelmode=driving">Abrir en Google Maps</a><a class="btn" target="_blank" rel="noopener" onclick="setSt('${id}','En camino',1)" href="https://waze.com/ul?ll=${p.lat},${p.lng}&navigate=yes">Abrir en Waze</a></div>`:'<p><b>Sin ubicación:</b> toca “Fijar pin” y luego el punto en el mapa.</p>'}
+ <button class="ok" onclick="setSt('${id}','Entregado')">✅ Marcar como entregado</button>
+ <div class="row"><button class="g" onclick="edit('${id}')">✏️ Editar</button><button class="g" onclick="fijar('${id}')">📍 Fijar pin</button><button class="bad" onclick="del('${id}')">🗑️ Borrar</button></div>
+ <button class="g" onclick="cerrar()">Cerrar</button>`);
+}
+async function setSt(id,s,keep){
+ const p=P.find(x=>x.id==id);p.status=s;save();if(!keep)cerrar();await trazar();
+ const n=act()[0];if(s=='Entregado'&&n){map.flyTo([n.lat,n.lng],15);toast('Siguiente: '+(n.name||n.addr))}else if(s=='Entregado')toast('¡Ruta completada! 🎉')}
+function fijar(id){pick=id;cerrar();toast('Toca en el mapa el lugar exacto de la entrega',7000)}
+function del(id){if(!confirm('¿Borrar este paquete?'))return;P=P.filter(p=>p.id!=id);save();cerrar();trazar()}
+
+const F=[['name','Destinatario'],['addr','Dirección completa'],['guide','Número de guía'],['phone','Teléfono'],['notes','Notas especiales']];
+// Formulario de revisión/edición; devuelve una promesa que se resuelve al guardar o cancelar
+function edit(id,pre){return new Promise(res=>{
+ const p=id?P.find(x=>x.id==id):{...pre};
+ sheet(`<h2>${id?'Editar paquete':pre?'Revisa los datos leídos':'Nuevo paquete'}</h2>${p.thumb?`<img class="th" alt="Etiqueta" src="${p.thumb}">`:''}
+ ${F.map(([k,l])=>`<label>${l}<input id="f_${k}" autocomplete="off"></label>`).join('')}
+ <div class="row"><button class="g" id="no">Cancelar</button><button class="ok" id="ok">Guardar</button></div>`);
+ F.forEach(([k])=>$('#f_'+k).value=p[k]||'');
+ $('#no').onclick=()=>{cerrar();res()};
+ $('#ok').onclick=()=>{const d={};F.forEach(([k])=>d[k]=$('#f_'+k).value.trim());
+  if(!d.name&&!d.addr)return toast('Escribe al menos el nombre o la dirección');
+  let q;if(id){q=p;if(d.addr!=p.addr){q.lat=q.lng=null;q.fail=0}}else{q={id:uid(),status:'Pendiente',thumb:p.thumb,lat:null,lng:null};P.push(q)}
+  Object.assign(q,d);save();cerrar();render();res(q);geoPend().then(trazar)};
+})}
+
+function menu(){sheet(`<h2>Más opciones</h2>
+ <button class="g" onclick="cerrar();inicio()">📍 Punto de inicio${S?' (actual: '+esc(S.label)+')':''}</button>
+ <button class="g" onclick="exp('csv')">⬇️ Exportar historial CSV</button><button class="g" onclick="exp('json')">⬇️ Exportar historial JSON</button>
+ <button class="g" onclick="demo()">🧪 Cargar 5 paquetes de ejemplo</button>
+ <button class="g" onclick="limpiar(1)">Borrar entregados</button><button class="bad" onclick="limpiar()">Borrar todo</button>
+ <button class="g" onclick="cerrar()">Cerrar</button>`)}
+function limpiar(s){if(!confirm(s?'¿Borrar los paquetes entregados?':'¿Borrar TODOS los paquetes?'))return;P=s?P.filter(p=>p.status!='Entregado'):[];save();cerrar();trazar()}
+
+/* ---------- Exportar ---------- */
+const dl=(n,t,m)=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([t],{type:m}));a.download=n;a.click()};
+function exp(f){const day=new Date().toISOString().slice(0,10),K=['name','addr','guide','phone','notes','status','lat','lng'];
+ if(f=='json')dl(`paquetes-${day}.json`,JSON.stringify(P.map(({thumb,...r})=>r),null,1),'application/json');
+ else dl(`paquetes-${day}.csv`,'\ufeff'+K.join(',')+'\n'+P.map(p=>K.map(k=>'"'+String(p[k]??'').replace(/"/g,'""')+'"').join(',')).join('\n'),'text/csv');
+ cerrar()}
+
+/* ---------- Fotos y OCR ---------- */
+const rs=async(f,m)=>{const b=await createImageBitmap(f),k=Math.min(1,m/Math.max(b.width,b.height)),c=document.createElement('canvas');c.width=b.width*k;c.height=b.height*k;c.getContext('2d').drawImage(b,0,0,c.width,c.height);return c};
+function parse(t){
+ const L=t.split('\n').map(s=>s.trim()).filter(s=>s.length>2),m=re=>(t.match(re)||[''])[0].trim();
+ const phone=m(/(?:\+?52[\s-]?)?\(?\d{2,3}\)?[\s.-]?\d{3,4}[\s.-]?\d{4}\b/),guide=m(/\b(?=[A-Z0-9-]*\d)[A-Z0-9-]{9,}\b/);
+ const ai=L.findIndex(s=>/\b(calle|av\.?|avenida|blvd|calzada|calz|col\.?|colonia|c\.?p\.?)\b|\b\d{5}\b/i.test(s));
+ const ni=L.findIndex(s=>/destinatario|para:|nombre|entregar a/i.test(s));
+ return{name:ni>=0?(L[ni].split(':')[1]||L[ni+1]||'').trim():'',addr:ai>=0?L.slice(ai,ai+3).join(', '):'',guide,phone,notes:''}}
+$('#file').onchange=async e=>{
+ const fs=[...e.target.files];e.target.value='';
+ for(const [i,f] of fs.entries()){
+  toast(`Leyendo etiqueta ${i+1} de ${fs.length}…`,90000);
+  let thumb='',t='';
+  try{thumb=(await rs(f,260)).toDataURL('image/jpeg',.6);t=(await Tesseract.recognize(await rs(f,1600),'spa')).data.text}
+  catch(x){toast('No pude leer la foto automáticamente; captura los datos a mano',4000)}
+  await edit(null,{...parse(t),thumb});
+ }
+ toast('Listo ✔');
+};
+
+/* ---------- Geocodificación (Nominatim) ---------- */
+async function geo(a){const b=map.getBounds().pad(1),r=await J('https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=es&viewbox='+[b.getWest(),b.getNorth(),b.getEast(),b.getSouth()]+'&q='+encodeURIComponent(a));return r[0]?{lat:+r[0].lat,lng:+r[0].lon}:null}
+async function geoPend(){ // respeta el límite de 1 consulta por segundo
+ if(gb)return;gb=1;let p;
+ try{while(p=P.find(x=>x.lat==null&&x.addr&&!x.fail)){
+  try{const g=await geo(p.addr);if(g)Object.assign(p,g);else{p.fail=1;toast('No encontré “'+p.addr+'”. Ábrelo y toca “Fijar pin”.',6000)}}catch(e){toast('Sin conexión con el servicio de mapas',4000);break}
+  save();await sleep(1100)}}finally{gb=0;save()}}
+
+/* ---------- Inicio y optimización ---------- */
+async function inicio(){
+ const t=prompt('Dirección de inicio (déjala vacía para usar tu GPS):','');if(t===null)return;
+ if(t.trim()){const g=await geo(t).catch(()=>null);if(!g)return toast('No encontré esa dirección');S={...g,label:t.trim()}}
+ else{try{const p=await new Promise((ok,no)=>navigator.geolocation.getCurrentPosition(ok,no,{enableHighAccuracy:true,timeout:15000}));S={lat:p.coords.latitude,lng:p.coords.longitude,label:'Mi ubicación'}}
+  catch(e){return toast('No pude usar el GPS. Escribe una dirección de inicio.',4000)}}
+ save();map.setView([S.lat,S.lng],14);await trazar()}
+
+async function optimizar(){
+ if(!S)await inicio();if(!S)return;
+ while(gb)await sleep(300);await geoPend();
+ const a=act();if(!a.length)return toast('No hay paradas con ubicación todavía');
+ toast('Calculando la mejor ruta…',60000);
+ const pts=[S,...a],n=pts.length;let D;
+ try{D=(await J('https://router.project-osrm.org/table/v1/driving/'+pts.map(p=>p.lng+','+p.lat).join(';')+'?annotations=duration')).durations;if(!D||D.some(r=>r.some(x=>x==null)))throw 0}
+ catch(e){D=pts.map(x=>pts.map(y=>hav(x,y)/8.3));toast('OSRM no respondió: uso distancia en línea recta',4000)}
+ // 1) vecino más cercano desde el inicio
+ let o=[0];const left=new Set([...Array(n).keys()].slice(1));
+ while(left.size){const l=o[o.length-1];let b=null;for(const j of left)if(b==null||D[l][j]<D[l][b])b=j;o.push(b);left.delete(b)}
+ // 2) mejora 2-opt (camino abierto, inicio fijo): quita cruces y retornos
+ const cost=t=>t.reduce((s,v,i)=>i?s+D[t[i-1]][v]:0,0);let imp=true,c0=cost(o);
+ while(imp){imp=false;for(let i=1;i<n-1;i++)for(let k=i+1;k<n;k++){const t=[...o.slice(0,i),...o.slice(i,k+1).reverse(),...o.slice(k+1)],c=cost(t);if(c<c0-1e-6){o=t;c0=c;imp=true}}}
+ const ord=o.slice(1).map(i=>pts[i]);
+ P=[...ord,...P.filter(p=>!ord.includes(p))];save();await trazar();fit();
+ toast(`Ruta lista: ${ord.length} paradas ✔`);
+}
+// Dibuja la ruta real por calles (OSRM); si falla, línea recta aproximada
+async function trazar(){
+ const a=act();route=null;
+ if(S&&a.length){const pts=[S,...a];
+  try{const x=(await J('https://router.project-osrm.org/route/v1/driving/'+pts.map(p=>p.lng+','+p.lat).join(';')+'?overview=full&geometries=geojson')).routes[0];
+   route={pts:x.geometry.coordinates.map(c=>[c[1],c[0]]),km:x.distance/1000,min:x.duration/60}}
+  catch(e){let d=0;pts.forEach((p,i)=>i&&(d+=hav(pts[i-1],p)));route={pts:pts.map(p=>[p.lat,p.lng]),km:d/1000,min:d/8.3/60,est:1}}}
+ draw()}
+
+/* ---------- Datos de ejemplo (CDMX) ---------- */
+function demo(){
+ [['Sofía Ramírez','Plaza de la Constitución s/n, Centro Histórico, CDMX',19.4326,-99.1332],
+  ['Luis Hernández','Paseo de la Reforma y Río Tiber, Juárez, CDMX',19.4270,-99.1677],
+  ['Ana Torres','Av. Paseo de la Reforma 50, Polanco, CDMX',19.4255,-99.1950],
+  ['Carlos Mendoza','Circuito Escolar s/n, Ciudad Universitaria, Coyoacán, CDMX',19.3326,-99.1872],
+  ['Marta Núñez','Plaza de la República s/n, Tabacalera, CDMX',19.4361,-99.1546]
+ ].forEach((d,i)=>P.push({id:uid(),name:d[0],addr:d[1],lat:d[2],lng:d[3],guide:'MX'+(48201730+i)+'D',phone:'55 5555 01'+(10+i),notes:i==1?'Dejar con el portero':'',status:'Pendiente'}));
+ save();cerrar();trazar().then(fit);toast('Ejemplos cargados. Toca “Ruta” para optimizar.',4000)}
+
+P.length?trazar().then(fit):draw();
+</script>
+</body></html>
